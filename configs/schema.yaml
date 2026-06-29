@@ -1,0 +1,135 @@
+# =====================================================================
+# WALKAROUND-AI  —  LABEL SCHEMA (single source of truth)
+# Every module (datagen, training, anomaly, coverage, report) reads this.
+# Do NOT hardcode class names anywhere else.
+# =====================================================================
+
+aircraft: cessna_172   # ONE aircraft model. Do not add more. Scope trap.
+
+# ----- AIRCRAFT PART CLASSES (20 segmentation targets) --------------
+# pitot_tube removed — its pixels are relabelled wing_left at render time.
+#
+# Props that are still spawned for visual realism but have NO own class
+# (their pixels are assigned to the nearest structural parent):
+#   pitot_cover  →  wing_left
+#   rbf_streamer →  wing_left
+#   pitot_tube   →  wing_left   (mesh in .blend, remapped in setup_aircraft)
+#   tow_bar      →  nose_gear
+#   cowl_plug    →  cowling
+#
+# chocks and tiedown_rope are NOT spawned and have no class.
+parts:
+  - name: propeller
+  - name: spinner
+  - name: cowling
+  - name: nose_gear
+  - name: main_gear_left
+  - name: main_gear_right
+  - name: wing_left
+  - name: wing_right
+  - name: aileron_left
+  - name: aileron_right
+  - name: flap_left
+  - name: flap_right
+  - name: wing_strut_left
+  - name: wing_strut_right
+  - name: fuselage
+  - name: windshield
+  - name: horizontal_stabilizer
+  - name: elevator
+  - name: vertical_stabilizer
+  - name: rudder
+
+# ----- REMOVABLE / CONFIG ITEMS -------------------------------------
+# All former items are either eliminated (chocks, tiedown_rope) or
+# merged into a parent class (the rest). No item has its own class.
+items: []
+
+# ----- HAZARD CLASSES (detection, synthetic + composited) -----------
+hazards:
+  - name: fluid_puddle
+    severity: warning
+  - name: ice_frost
+    severity: critical
+  - name: fod_debris            # foreign object debris near aircraft
+    severity: warning
+
+# ----- INSPECTION ZONES (coverage tracking) -------------------------
+# A zone is "covered" when its key parts are seen at sufficient size
+# for >= min_frames consecutive smoothed frames.
+zones:
+  - name: nose
+    parts: [propeller, spinner, cowling, nose_gear]
+  - name: left_wing
+    parts: [wing_left, aileron_left, flap_left, wing_strut_left]
+  - name: left_gear
+    parts: [main_gear_left]
+  - name: fuselage_left
+    parts: [fuselage]
+  - name: tail
+    parts: [horizontal_stabilizer, elevator, vertical_stabilizer, rudder]
+  - name: fuselage_right
+    parts: [fuselage]
+  - name: right_gear
+    parts: [main_gear_right]
+  - name: right_wing
+    parts: [wing_right, aileron_right, flap_right, wing_strut_right]
+
+# ----- CHECKLIST (what the final report verifies) -------------------
+# Removed (no longer detectable as own class):
+#   CHK02 cowl_plug, CHK04 tow_bar, CHK05 pitot_cover,
+#   CHK08 tiedown_rope, CHK10 chocks, CHK13 tiedown_rope,
+#   CHK15 chocks, CHK17 rbf_streamer
+checklist:
+  - id: CHK01
+    zone: nose
+    text: "Propeller free of nicks/cracks; spinner secure"
+    method: anomaly
+  - id: CHK03
+    zone: nose
+    text: "Nose gear strut and tire condition"
+    method: anomaly
+  - id: CHK06
+    zone: left_wing
+    text: "Leading edge clean, no ice/frost"
+    method: hazard_absent
+    hazard: ice_frost
+  - id: CHK07
+    zone: left_wing
+    text: "Aileron/flap surfaces undamaged"
+    method: anomaly
+  - id: CHK09
+    zone: left_gear
+    text: "Main gear tire/brake condition, no leaks"
+    method: anomaly
+  - id: CHK11
+    zone: fuselage_left
+    text: "Fuselage skin undamaged, no fluid streaks"
+    method: anomaly
+  - id: CHK12
+    zone: tail
+    text: "Control surfaces undamaged, gust lock removed"
+    method: anomaly
+  - id: CHK14
+    zone: right_wing
+    text: "Right wing surfaces undamaged, no ice"
+    method: anomaly
+  - id: CHK16
+    zone: nose
+    text: "No fluid puddles under aircraft"
+    method: hazard_absent
+    hazard: fluid_puddle
+
+# ----- COVERAGE PARAMETERS ------------------------------------------
+coverage:
+  min_part_area_frac: 0.02      # part must occupy >=2% of frame to count
+  smoothing_window: 15          # frames (majority vote)
+  min_zone_frames: 10           # smoothed frames required to mark covered
+
+# ----- ANOMALY PARAMETERS -------------------------------------------
+anomaly:
+  patch_size: 256
+  parts_with_models:            # parts that get a dedicated PatchCore model
+    [propeller, cowling, nose_gear, main_gear_left, main_gear_right,
+     wing_left, wing_right, fuselage, horizontal_stabilizer]
+  score_threshold: 0.5          # calibrate per-part after training!

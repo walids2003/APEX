@@ -1,0 +1,275 @@
+import blenderproc as bproc
+import bpy  # MUST be the very first statement in the file —
+# BlenderProc refuses to run otherwise (it bootstraps Blender's Python env).
+
+# TRACK 1 — Synthetic walkaround data generator (BlenderProc).
+#
+# Run with:  blenderproc run src/datagen/generate_synthetic.py -- --n_images 200 --out data/synthetic/run01
+#
+# REQUIRED ASSET (you must download, see README §2):
+#   assets/cessna172.blend  — a Cessna 172 model whose meshes are RENAMED to match
+#                             configs/schema.yaml part names (one-time manual job
+#                             in Blender, ~1-2 hours, instructions in README §2.2).
+#
+# Removable items (pitot_cover, chocks, ...) are generated PROCEDURALLY here as
+# simple colored primitives parented to known attachment points. That is fine —
+# domain randomization papers show simple shapes + heavy randomization transfer
+# surprisingly well, and real covers ARE simple red fabric shapes. Replace with
+# real meshes later if time allows (drop-in via ITEM_BUILDERS).
+
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+from utils.common import load_schema  # noqa: E402
+
+# ----------------------------------------------------------------- items
+# Attachment points in the AIRCRAFT's local frame (meters). CALIBRATE ONCE
+# against your downloaded model in Blender (cursor on the spot, copy coords).
+ATTACH = {
+    "pitot_cover":  {"loc": (3.40, -0.45, 1.75), "rot": (0, 0, 0)},
+    "rbf_streamer": {"loc": (3.40, -0.30, 1.70), "rot": (0, 0, 0)},
+    "chocks":       {"loc": (1.10, 0.30, 0.05),  "rot": (0, 0, 0)},
+    "tow_bar":      {"loc": (0.00, -1.80, 0.10), "rot": (0, 0, 0)},
+    "tiedown_rope": {"loc": (5.80, 0.30, 1.95),  "rot": (0, 0, 0)},
+    "cowl_plug":    {"loc": (0.00, -1.95, 1.30), "rot": (0, 0, 0)},
+}
+
+RED = (0.85, 0.05, 0.05, 1.0)
+YELLOW = (0.9, 0.8, 0.1, 1.0)
+
+
+def _colored(obj, rgba):
+    mat = bproc.material.create("m_" + obj.get_name())
+    mat.set_principled_shader_value("Base Color", rgba)
+    obj.replace_materials(mat)
+    return obj
+
+
+def build_pitot_cover():
+    o = bproc.object.create_primitive("CYLINDER", radius=0.035, depth=0.22)
+    return _colored(o, RED)
+
+
+def build_chocks():
+    o = bproc.object.create_primitive("CUBE", scale=[0.12, 0.25, 0.08])
+    return _colored(o, YELLOW)
+
+
+def build_tow_bar():
+    o = bproc.object.create_primitive("CYLINDER", radius=0.02, depth=1.4)
+    o.set_rotation_euler([0, 1.2, 0])
+    return _colored(o, (0.6, 0.6, 0.65, 1.0))
+
+
+def build_tiedown():
+    o = bproc.object.create_primitive("CYLINDER", radius=0.012, depth=1.1)
+    o.set_rotation_euler([0.2, 0, 0])
+    return _colored(o, (0.9, 0.9, 0.85, 1.0))
+
+
+def build_streamer():
+    o = bproc.object.create_primitive("PLANE", scale=[0.04, 0.15, 1])
+    return _colored(o, RED)
+
+
+def build_cowl_plug():
+    o = bproc.object.create_primitive("CONE", radius1=0.16, radius2=0.0, depth=0.12)
+    return _colored(o, RED)
+
+
+ITEM_BUILDERS = {
+    "pitot_cover": build_pitot_cover,
+    "chocks": build_chocks,
+    "tow_bar": build_tow_bar,
+    "tiedown_rope": build_tiedown,
+    "rbf_streamer": build_streamer,
+    "cowl_plug": build_cowl_plug,
+}
+
+
+# ----------------------------------------------------------------- scene
+# Realistic GA aircraft body colors (RGBA, linear-ish)
+LIVERY_COLORS = [
+    (0.85, 0.85, 0.85, 1.0),  # white (most common)
+    (0.85, 0.85, 0.85, 1.0),  # white again (weight it heavier)
+    (0.75, 0.12, 0.12, 1.0),  # red
+    (0.12, 0.20, 0.55, 1.0),  # blue
+    (0.10, 0.35, 0.20, 1.0),  # dark green
+    (0.70, 0.70, 0.72, 1.0),  # silver/gray
+    (0.90, 0.82, 0.60, 1.0),  # cream/beige
+    (0.15, 0.15, 0.18, 1.0),  # charcoal
+]
+# parts that get the body livery color
+BODY_PARTS = {"fuselage", "wing_left", "wing_right", "aileron_left", "aileron_right",
+              "flap_left", "flap_right", "horizontal_stabilizer", "elevator",
+              "vertical_stabilizer", "rudder", "wing_strut_left", "wing_strut_right",
+              "main_gear_left", "main_gear_right", "nose_gear", "cowling"}
+
+def randomize_livery(objs, rng: random.Random):
+    """Give the airframe a random body color each scene (keeps glass/prop natural)."""
+    body = rng.choice(LIVERY_COLORS)
+    # 30% chance: wings a different accent color (airline-style two-tone)
+    accent = rng.choice(LIVERY_COLORS) if rng.random() < 0.3 else body
+    for o in objs:
+        nm = o.get_name().split(".")[0].lower()
+        if nm not in BODY_PARTS:
+            continue
+        col = accent if nm.startswith("wing") else body
+        be = o.blender_obj
+        if be.type != "MESH":
+            continue
+        mat = bproc.material.create("livery_" + o.get_name())
+        mat.set_principled_shader_value("Base Color", col)
+        mat.set_principled_shader_value("Roughness", rng.uniform(0.25, 0.6))
+        mat.set_principled_shader_value("Metallic", rng.uniform(0.0, 0.3))
+        be.data.materials.clear()
+        be.data.materials.append(mat.blender_obj)
+    print("[livery] body=", [round(c,2) for c in body[:3]])
+
+def setup_aircraft(schema, blend_path: Path):
+    objs = bproc.loader.load_blend(str(blend_path))
+    cat_of = {n: i for i, n in enumerate(schema.all_class_names)}
+    found = set()
+    for o in objs:
+        name = o.get_name().split(".")[0].lower()
+        if name in cat_of:
+            o.set_cp("category_id", cat_of[name])
+            found.add(name)
+    missing = set(schema.part_names) - found
+    if missing:
+        print(f"[WARN] meshes not found for parts (rename in Blender!): {missing}")
+    return objs
+
+
+def spawn_items(schema, rng: random.Random):
+    """Each item independently present with p=0.5 -> balanced presence/absence."""
+    state = {}
+    for item in schema.item_names:
+        present = rng.random() < 0.5
+        state[item] = present
+        if not present:
+            continue
+        obj = ITEM_BUILDERS[item]()
+        a = ATTACH[item]
+        jitter = np.array([rng.uniform(-0.03, 0.03) for _ in range(3)])
+        obj.set_location(np.array(a["loc"]) + jitter)
+        obj.set_rotation_euler(a["rot"])
+        obj.set_cp("category_id", schema.class_id(item))
+    return state
+
+
+def randomize_world(rng: random.Random):
+    import glob, os
+    # Ground plane with random gray/asphalt-ish tone
+    ground = bproc.object.create_primitive("PLANE", scale=[60, 60, 1])
+    import glob as _glob, os as _os
+    tex_dir = _os.path.join(_os.path.dirname(__file__), "..", "..", "assets", "textures", "ground")
+    tex = sorted(_glob.glob(_os.path.join(tex_dir, "*.jpg")) + _glob.glob(_os.path.join(tex_dir, "*.png")))
+    if tex:
+        chosen_t = rng.choice(tex)
+        mat = bproc.material.create("ground_asphalt")
+        img = bpy.data.images.load(chosen_t)
+        bsdf = mat.nodes.get("Principled BSDF")
+        tex_node = mat.nodes.new("ShaderNodeTexImage"); tex_node.image = img
+        mapping = mat.nodes.new("ShaderNodeMapping")
+        coord = mat.nodes.new("ShaderNodeTexCoord")
+        mapping.inputs["Scale"].default_value = (3, 3, 3)
+        mat.links.new(coord.outputs["UV"], mapping.inputs["Vector"])
+        mat.links.new(mapping.outputs["Vector"], tex_node.inputs["Vector"])
+        mat.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+        bsdf.inputs["Roughness"].default_value = 0.95
+        ground.replace_materials(mat)
+        print("[ground] texture:", _os.path.basename(chosen_t))
+    else:
+        g = rng.uniform(0.15, 0.6)
+        _colored(ground, (g, g, g * rng.uniform(0.9, 1.1), 1.0))
+
+    # World background + lighting from a random HDRI (if any present)
+    hdri_dir = os.path.join(os.path.dirname(__file__), "..", "..", "assets", "hdri")
+    hdris = sorted(glob.glob(os.path.join(hdri_dir, "*.hdr")) +
+                   glob.glob(os.path.join(hdri_dir, "*.exr")))
+    if hdris:
+        chosen = rng.choice(hdris)
+        w = bpy.context.scene.world
+        if w is None:
+            w = bpy.data.worlds.new("World"); bpy.context.scene.world = w
+        w.use_nodes = True
+        bproc.world.set_world_background_hdr_img(chosen)
+        print("[world] HDRI:", os.path.basename(chosen))
+    else:
+        # fallback: plain sun, gray world
+        light = bproc.types.Light()
+        light.set_type("SUN")
+        light.set_rotation_euler([rng.uniform(0.2, 1.4), 0, rng.uniform(0, 6.28)])
+        light.set_energy(rng.uniform(1.0, 8.0))
+        print("[world] no HDRI found, using sun")
+
+
+def sample_camera(rng: random.Random):
+    """Walkaround-realistic poses: human eye height, 2-7 m ring around aircraft."""
+    # 70% wide shots (whole aircraft), 30% close detail shots
+    if rng.random() < 0.7:
+        radius = rng.uniform(13.0, 22.0)      # whole aircraft fits (span ~11m)
+    else:
+        radius = rng.uniform(6.0, 9.0)        # closer detail / item views
+    angle = rng.uniform(0, 2 * np.pi)
+    height = rng.uniform(0.6, 2.2)            # ground level to slightly above
+    loc = np.array([radius * np.cos(angle), radius * np.sin(angle), height])
+    # Aim near the aircraft centre with mild jitter (keeps it framed, not cropped)
+    target = np.array([rng.uniform(-0.5, 1.0), rng.uniform(-1.5, 1.5), rng.uniform(0.8, 1.4)])
+
+    rot = bproc.camera.rotation_from_forward_vec(target - loc)
+    bproc.camera.add_camera_pose(bproc.math.build_transformation_mat(loc, rot))
+
+
+# ----------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n_images", type=int, default=100)
+    ap.add_argument("--out", type=Path, default=REPO / "data/synthetic/run01")
+    ap.add_argument("--blend", type=Path, default=REPO / "assets/cessna172.blend")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--frames_per_scene", type=int, default=5)
+    args = ap.parse_args()
+
+    schema = load_schema()
+    rng = random.Random(args.seed)
+    bproc.init()
+    bproc.camera.set_resolution(1280, 960)
+
+    scene_states = []
+    n_scenes = max(1, args.n_images // args.frames_per_scene)
+    for s in range(n_scenes):
+        bproc.clean_up()
+        objs = setup_aircraft(schema, args.blend)
+        randomize_livery(objs, rng)
+        state = spawn_items(schema, rng)
+        randomize_world(rng)
+        for _ in range(args.frames_per_scene):
+            sample_camera(rng)
+        bproc.renderer.enable_segmentation_output(map_by=["category_id", "instance", "name"], default_values={"category_id": 0})  # unknown objects -> background
+        data = bproc.renderer.render()
+        bproc.writer.write_coco_annotations(
+            str(args.out),
+            instance_segmaps=data["instance_segmaps"],
+            instance_attribute_maps=data["instance_attribute_maps"],
+            colors=data["colors"],
+            append_to_existing_output=True,
+        )
+        scene_states.append(state)
+        print(f"[scene {s + 1}/{n_scenes}] items={state}")
+
+    (args.out / "scene_states.json").write_text(json.dumps(scene_states, indent=2))
+    print(f"Done -> {args.out}")
+
+
+if __name__ == "__main__":
+    main()
