@@ -95,9 +95,6 @@ of which items were present — your presence-detection eval labels for free).
    **correct** boxes/masks/left-right sides, export as
    `data/real/labeled/corrected_coco.json`.
 
-**Legal note:** frames from YouTube are fine to *train/evaluate* for an academic
-project, but do **not** redistribute them as a public dataset. If you publish a
-dataset, publish the synthetic one + your own photos only.
 
 ### 3.2 Your own footage (whole team, 1 airport visit)
 
